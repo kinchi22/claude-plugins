@@ -76,14 +76,30 @@ const windowLabel = (label: string, w: RateWindow | undefined, at: number, level
 export const contextLimit = (window: number, compact: AutoCompact | null) =>
   compact?.on && compact.window ? { window: compact.window, isCompact: true } : { window, isCompact: false }
 
-// Reads the `autoCompact` row and, while it is on, the compaction window as the
-// session's settings have it, from a locally estimated /context breakdown (no API
-// request).
+// Reads whether auto-compact is on and its window. The /config row alone can say on
+// while an env variable or a policy turns compaction off, so once the row is on the
+// locally estimated /context breakdown (no API request) has the final word.
 async function readAutoCompact($: EngineInterface): Promise<AutoCompact> {
   const row = (await $.config.list()).find(r => r.key === 'autoCompact')
   if (row?.value !== true) return { on: false }
   const { breakdown } = (await $.session.usage({ breakdown: 'summary' })).context
-  return { on: true, window: breakdown?.rawMaxTokens }
+  if (!breakdown) return { on: true }
+  return breakdown.isAutoCompactEnabled ? { on: true, window: breakdown.rawMaxTokens } : { on: false }
+}
+
+// Reads run from several events at once; only the latest one started may write, so
+// an older read finishing late can't undo a newer one. A failed read keeps the last
+// value rather than taking the band down.
+let readSeq = 0
+async function refreshAutoCompact($: EngineInterface) {
+  const seq = ++readSeq
+  let value: AutoCompact
+  try {
+    value = await readAutoCompact($)
+  } catch {
+    return
+  }
+  if (seq === readSeq) await update($, autoCompact, () => value)
 }
 
 export const register: Register = (on, options) => {
@@ -97,14 +113,9 @@ export const register: Register = (on, options) => {
     cost,
   })
 
-  let seenWindow = 0
-
   on('session.start', async ($, e, next) => {
     const result = await next(e)
     const current = toUsage(await $.session.usage())
-    seenWindow = current.context.window
-    const compact = await readAutoCompact($)
-    await update($, autoCompact, () => compact)
     const at = await $.clock.now()
     await update($, usage, () => current)
     await update($, now, () => at)
@@ -112,28 +123,31 @@ export const register: Register = (on, options) => {
       const tick = await $.clock.now()
       await update($, now, () => tick)
     })
+    await refreshAutoCompact($)
     return result
   })
 
   on('session.measure', async ($, e, next) => {
     const current = toUsage(e)
     await update($, usage, () => current)
-    // A model switch changes the window, and with it the compaction window.
-    if (current.context.window !== seenWindow) {
-      seenWindow = current.context.window
-      const compact = await readAutoCompact($)
-      await update($, autoCompact, () => compact)
-    }
+    // Fires after each main-thread turn, off the turn's path: the compaction window
+    // can settle only after the session starts (an account-level window arrives with
+    // the first response), so read it again here.
+    await refreshAutoCompact($)
     return next(e)
+  })
+
+  // A model switch changes the compaction window.
+  on('classic.PostModelSwitch', async ($, e, next) => {
+    const result = await next(e)
+    await refreshAutoCompact($)
+    return result
   })
 
   // Auto-compact toggled, or another setting changed, from /config.
   on('config.set', async ($, e, next) => {
     const result = await next(e)
-    if (result.value !== undefined) {
-      const compact = await readAutoCompact($)
-      await update($, autoCompact, () => compact)
-    }
+    if (result.value !== undefined) await refreshAutoCompact($)
     return result
   })
 
@@ -144,10 +158,6 @@ export const register: Register = (on, options) => {
       const at = await $.clock.now()
       await update($, lastResponseAt, () => at)
       await update($, now, () => at)
-      // The compaction window can settle only after the session starts (an
-      // account-level window arrives with the first response), so read it again.
-      const compact = await readAutoCompact($)
-      await update($, autoCompact, () => compact)
     }
     return result
   })
