@@ -12,12 +12,22 @@ cache stays warm**.
 The first line shows the context window; the second shows cost,
 rate limits and the cache countdown.
 
+While auto-compact is on, the context bar measures against the compaction window as
+configured (`CLAUDE_CODE_AUTO_COMPACT_WINDOW` or the setting; the model's window when
+neither is set) and ends with `· autocompact`:
+
+```
+━━━━━━━━━━━━━━━━━━━━━━━━━  58% of 400k tokens · autocompact
+```
+
+Toggling auto-compact in `/config` or switching models updates the band at once.
+
 | Segment | Source | Colors |
 |---------|--------|--------|
-| Context bar and `N% of Wk tokens` | live context window (`~` before the first response) | accent, yellow from 20%, red from 50% |
+| Context bar and `N% of Wk tokens` | live context window, or the compaction window while auto-compact is on (`~` before the first response) | accent, yellow from 50%, red from 75% (configurable) |
 | `💸 $x.xx` | session cost, as `/cost` totals it | gray |
-| `5h N% (resets in)` | five-hour rate-limit window (subscription sessions only) | accent, yellow from 20%, red from 50% |
-| `wk N% (resets in)` | seven-day rate-limit window (subscription sessions only) | accent, yellow from 20%, red from 50% |
+| `5h N% (resets in)` | five-hour rate-limit window (subscription sessions only) | accent, yellow from 50%, red from 75% (configurable) |
+| `wk N% (resets in)` | seven-day rate-limit window (subscription sessions only) | accent, yellow from 50%, red from 75% (configurable) |
 | `cache 42m` | time since the last main-thread model response, against the cache TTL | accent, yellow under 25% left, red under 10%; seconds in the last minute, `cache cold` once lapsed |
 
 ## Installation
@@ -49,9 +59,15 @@ main conversation's cache warm.
 | Option | Values | Default |
 |--------|--------|---------|
 | Prompt cache TTL (`cacheTtl`) | `5m`, `1h` | `1h` |
+| Context: yellow from (`contextWarnAt`) | 0–100 (%) | `50` |
+| Context: red from (`contextAlertAt`) | 0–100 (%) | `75` |
+| Rate limits: yellow from (`limitWarnAt`) | 0–100 (%) | `50` |
+| Rate limits: red from (`limitAlertAt`) | 0–100 (%) | `75` |
 
 The engine does not tell plugins which TTL a session's requests use, so set it to match
-yours. Change it from `/config`; the module reloads with the new value.
+yours. The four thresholds set where the context bar and the `5h`/`wk` figures turn
+yellow and red; a pair entered the wrong way round is swapped. Change any of them from
+`/config`; the module reloads with the new values.
 
 ## Using it beside an existing status line
 

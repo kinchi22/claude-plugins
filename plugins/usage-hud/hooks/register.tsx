@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
-import type { Register } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
 
-import type { RateWindow, Usage } from '../types'
+import type { AutoCompact, RateWindow, Usage } from '../types'
 
 // Same palette as ~/.claude/statusline.sh (xterm-256 74 / 220 / 203 / 238 / 245).
 const ACCENT = '#5fafd7'
@@ -16,8 +16,22 @@ const TICK_MS = 10_000
 const usage = atom({ plugin: 'usage-hud', key: 'usage' } as const, null)
 const lastResponseAt = atom({ plugin: 'usage-hud', key: 'lastResponseAt' } as const, null)
 const now = atom({ plugin: 'usage-hud', key: 'now' } as const, 0)
+const autoCompact = atom({ plugin: 'usage-hud', key: 'autoCompact' } as const, null)
 
-const levelColor = (pct: number) => (pct >= 50 ? RED : pct >= 20 ? YELLOW : ACCENT)
+export type Levels = { warn: number; alert: number }
+
+// Reads a pair of userConfig thresholds; a missing or out-of-range value falls back
+// to the default, and a pair entered the wrong way round is swapped.
+export const toLevels = (warn: unknown, alert: unknown, fallback: Levels = { warn: 50, alert: 75 }): Levels => {
+  const pick = (v: unknown, d: number) =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : d
+  const a = pick(warn, fallback.warn)
+  const b = pick(alert, fallback.alert)
+  return { warn: Math.min(a, b), alert: Math.max(a, b) }
+}
+
+export const levelColor = (pct: number, { warn, alert }: Levels) =>
+  pct >= alert ? RED : pct >= warn ? YELLOW : ACCENT
 
 export const formatRemaining = (ms: number) => {
   const s = Math.floor(ms / 1000)
@@ -50,15 +64,32 @@ export const cacheLabel = (lastAt: number | null, at: number, ttlMs: number) => 
   return { text, color }
 }
 
-const windowLabel = (label: string, w: RateWindow | undefined, at: number) => {
+const windowLabel = (label: string, w: RateWindow | undefined, at: number, levels: Levels) => {
   if (!w) return null
   const pct = Math.round(w.percentUsed)
   const resets = w.resetsAt ? ` (${formatRemaining(Date.parse(w.resetsAt) - at)})` : ''
-  return { text: `${label} ${pct}%${resets}`, color: levelColor(pct) }
+  return { text: `${label} ${pct}%${resets}`, color: levelColor(pct, levels) }
+}
+
+// What the context bar measures against: the compaction window while auto-compact
+// is on, the model's whole window otherwise.
+export const contextLimit = (window: number, compact: AutoCompact | null) =>
+  compact?.on && compact.window ? { window: compact.window, isCompact: true } : { window, isCompact: false }
+
+// Reads the `autoCompact` row and, while it is on, the compaction window as the
+// session's settings have it, from a locally estimated /context breakdown (no API
+// request).
+async function readAutoCompact($: EngineInterface): Promise<AutoCompact> {
+  const row = (await $.config.list()).find(r => r.key === 'autoCompact')
+  if (row?.value !== true) return { on: false }
+  const { breakdown } = (await $.session.usage({ breakdown: 'summary' })).context
+  return { on: true, window: breakdown?.rawMaxTokens }
 }
 
 export const register: Register = (on, options) => {
   const ttlMs = TTL_MS[options.cacheTtl === '5m' ? '5m' : '1h']
+  const contextLevels = toLevels(options.contextWarnAt, options.contextAlertAt)
+  const limitLevels = toLevels(options.limitWarnAt, options.limitAlertAt)
 
   const toUsage = ({ context, rateLimits, cost }: Usage): Usage => ({
     context: { tokens: context.tokens, window: context.window, percent: context.percent },
@@ -66,9 +97,14 @@ export const register: Register = (on, options) => {
     cost,
   })
 
+  let seenWindow = 0
+
   on('session.start', async ($, e, next) => {
     const result = await next(e)
     const current = toUsage(await $.session.usage())
+    seenWindow = current.context.window
+    const compact = await readAutoCompact($)
+    await update($, autoCompact, () => compact)
     const at = await $.clock.now()
     await update($, usage, () => current)
     await update($, now, () => at)
@@ -82,7 +118,23 @@ export const register: Register = (on, options) => {
   on('session.measure', async ($, e, next) => {
     const current = toUsage(e)
     await update($, usage, () => current)
+    // A model switch changes the window, and with it the compaction window.
+    if (current.context.window !== seenWindow) {
+      seenWindow = current.context.window
+      const compact = await readAutoCompact($)
+      await update($, autoCompact, () => compact)
+    }
     return next(e)
+  })
+
+  // Auto-compact toggled, or another setting changed, from /config.
+  on('config.set', async ($, e, next) => {
+    const result = await next(e)
+    if (result.value !== undefined) {
+      const compact = await readAutoCompact($)
+      await update($, autoCompact, () => compact)
+    }
+    return result
   })
 
   // Every main-thread model response re-reads (and so refreshes) the prompt cache.
@@ -92,6 +144,10 @@ export const register: Register = (on, options) => {
       const at = await $.clock.now()
       await update($, lastResponseAt, () => at)
       await update($, now, () => at)
+      // The compaction window can settle only after the session starts (an
+      // account-level window arrives with the first response), so read it again.
+      const compact = await readAutoCompact($)
+      await update($, autoCompact, () => compact)
     }
     return result
   })
@@ -102,12 +158,13 @@ export const register: Register = (on, options) => {
 
     const at = await read($, now)
     const lastAt = await read($, lastResponseAt)
+    const compact = await read($, autoCompact)
     const { Box, Text } = $.ui.resolve(e)
 
-    const window = u.context.window
-    const hasFill = u.context.percent !== undefined
-    const pct = Math.min(100, Math.round(u.context.percent ?? (20_000 * 100) / window))
-    const ctxColor = levelColor(pct)
+    const { window, isCompact } = contextLimit(u.context.window, compact)
+    const hasFill = u.context.tokens !== undefined
+    const pct = Math.min(100, Math.round(((u.context.tokens ?? 20_000) * 100) / window))
+    const ctxColor = levelColor(pct, contextLevels)
 
     const sep = <Text color={GRAY}> | </Text>
     const parts: { text: string; color: string }[] = []
@@ -115,14 +172,15 @@ export const register: Register = (on, options) => {
       const usd = u.cost.usd < 1 ? u.cost.usd.toFixed(3) : u.cost.usd.toFixed(2)
       parts.push({ text: `💸 $${usd}`, color: GRAY })
     }
-    const five = windowLabel('5h', u.rateLimits.find(w => w.kind === 'five_hour'), at)
-    const week = windowLabel('wk', u.rateLimits.find(w => w.kind === 'seven_day'), at)
+    const five = windowLabel('5h', u.rateLimits.find(w => w.kind === 'five_hour'), at, limitLevels)
+    const week = windowLabel('wk', u.rateLimits.find(w => w.kind === 'seven_day'), at, limitLevels)
     if (five) parts.push(five)
     if (week) parts.push(week)
     parts.push(cacheLabel(lastAt, at, ttlMs))
 
     const label = ` ${hasFill ? '' : '~'}${pct}% of ${Math.round(window / 1000)}k tokens`
-    const fixed = label.length + 1
+    const badge = isCompact ? ' · autocompact' : ''
+    const fixed = label.length + badge.length + 1
     const width = Math.max(5, Math.min(25, Math.floor((e.props.bodyColumns - fixed) / 2)))
     const { filled, empty } = bar(pct, width)
 
@@ -133,6 +191,7 @@ export const register: Register = (on, options) => {
           <Text color={ctxColor}>{filled}</Text>
           <Text color={EMPTY}>{empty}</Text>
           <Text color={ctxColor}>{label}</Text>
+          {badge ? <Text color={GRAY}>{badge}</Text> : null}
         </Text>
         <Text wrap="truncate-end">
           {parts.map((p, i) => (
