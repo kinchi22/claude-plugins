@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { bar, cacheLabel, formatRemaining } from '../hooks/register'
+import { bar, cacheLabel, contextLimit, formatRemaining, levelColor, toLevels } from '../hooks/register'
 
 const HOUR = 60 * 60_000
 const FIVE_MIN = 5 * 60_000
@@ -50,5 +50,43 @@ describe('bar', () => {
   test('clamps out-of-range percentages', () => {
     expect(bar(-5, 10)).toEqual({ filled: '', empty: '━'.repeat(10) })
     expect(bar(140, 10)).toEqual({ filled: '━'.repeat(10), empty: '' })
+  })
+})
+
+describe('toLevels', () => {
+  test('uses 50/75 when nothing is set', () => {
+    expect(toLevels(undefined, undefined)).toEqual({ warn: 50, alert: 75 })
+  })
+
+  test('takes the configured values', () => {
+    expect(toLevels(60, 85)).toEqual({ warn: 60, alert: 85 })
+  })
+
+  test('swaps a pair entered the wrong way round and clamps to 0-100', () => {
+    expect(toLevels(90, 40)).toEqual({ warn: 40, alert: 90 })
+    expect(toLevels(-10, 150)).toEqual({ warn: 0, alert: 100 })
+  })
+})
+
+describe('levelColor', () => {
+  test('changes color at the configured thresholds', () => {
+    const levels = { warn: 60, alert: 85 }
+    const low = levelColor(59, levels)
+    const mid = levelColor(60, levels)
+    const high = levelColor(85, levels)
+    expect(new Set([low, mid, high]).size).toBe(3)
+    expect(levelColor(30, levels)).toBe(low)
+  })
+})
+
+describe('contextLimit', () => {
+  test('measures against the compaction window while auto-compact is on', () => {
+    expect(contextLimit(1_000_000, { on: true, window: 400_000 })).toEqual({ window: 400_000, isCompact: true })
+  })
+
+  test("uses the model's window when auto-compact is off or unknown", () => {
+    expect(contextLimit(1_000_000, { on: false })).toEqual({ window: 1_000_000, isCompact: false })
+    expect(contextLimit(1_000_000, null)).toEqual({ window: 1_000_000, isCompact: false })
+    expect(contextLimit(1_000_000, { on: true })).toEqual({ window: 1_000_000, isCompact: false })
   })
 })

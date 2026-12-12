@@ -1,7 +1,7 @@
 {
   "name": "usage-hud",
   "description": "Context bar, cost, 5h/1w rate limits and a live prompt-cache countdown above the prompt",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "author": {
     "name": "Seulki Bae",
     "email": "kinchi22@gmail.com"
@@ -17,6 +17,38 @@
         "5m",
         "1h"
       ]
+    },
+    "contextWarnAt": {
+      "type": "number",
+      "title": "Context: yellow from (%)",
+      "description": "Context-window use at which the bar turns yellow",
+      "default": 50,
+      "min": 0,
+      "max": 100
+    },
+    "contextAlertAt": {
+      "type": "number",
+      "title": "Context: red from (%)",
+      "description": "Context-window use at which the bar turns red",
+      "default": 75,
+      "min": 0,
+      "max": 100
+    },
+    "limitWarnAt": {
+      "type": "number",
+      "title": "Rate limits: yellow from (%)",
+      "description": "5h/wk rate-limit use at which the figure turns yellow",
+      "default": 50,
+      "min": 0,
+      "max": 100
+    },
+    "limitAlertAt": {
+      "type": "number",
+      "title": "Rate limits: red from (%)",
+      "description": "5h/wk rate-limit use at which the figure turns red",
+      "default": 75,
+      "min": 0,
+      "max": 100
     }
   }
 }
