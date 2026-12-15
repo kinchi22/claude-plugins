@@ -28,7 +28,7 @@ Toggling auto-compact in `/config` or switching models updates the band at once.
 | `💸 $x.xx` | session cost, as `/cost` totals it | gray |
 | `5h N% (resets in)` | five-hour rate-limit window (subscription sessions only) | accent, yellow from 50%, red from 75% (configurable) |
 | `wk N% (resets in)` | seven-day rate-limit window (subscription sessions only) | accent, yellow from 50%, red from 75% (configurable) |
-| `cache 42m` | time since the last main-thread model response, against the cache TTL | accent, yellow under 25% left, red under 10%; seconds in the last minute, `cache cold` once lapsed |
+| `cache 42m` | time since the last main-thread model request was sent, against the cache TTL | accent, yellow under 25% left, red under 10%; seconds in the last minute, `cache cold` once lapsed |
 
 ## Installation
 
@@ -48,8 +48,9 @@ On Claude Code older than 2.1.275, add the marketplace first:
 A `statusLine` command is re-run only when the session emits an event, so a countdown
 in it freezes while you are away from the keyboard — exactly when you need to know
 whether the cache is about to go cold. This plugin is a function-hooks mod: it reads the
-same figures from `session.measure`, stamps each main-thread `turn.step`, and ticks a
-clock every 10 seconds, so the band keeps counting down while the session sits idle.
+same figures from `session.measure`, stamps each main-thread `turn.step`, and redraws
+every 10 seconds (every second in the cache's last minute), so the band keeps counting
+down while the session sits idle.
 
 Subagent requests are ignored: they cache a different prefix, so they don't keep the
 main conversation's cache warm.

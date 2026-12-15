@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { bar, cacheLabel, contextLimit, formatRemaining, levelColor, toLevels } from '../hooks/register'
+import { bar, cacheLabel, contextLimit, formatRemaining, isRedrawDue, levelColor, toLevels } from '../hooks/register'
 
 const HOUR = 60 * 60_000
 const FIVE_MIN = 5 * 60_000
@@ -88,5 +88,24 @@ describe('contextLimit', () => {
     expect(contextLimit(1_000_000, { on: false })).toEqual({ window: 1_000_000, isCompact: false })
     expect(contextLimit(1_000_000, null)).toEqual({ window: 1_000_000, isCompact: false })
     expect(contextLimit(1_000_000, { on: true })).toEqual({ window: 1_000_000, isCompact: false })
+  })
+})
+
+describe('isRedrawDue', () => {
+  test('redraws every 10 seconds outside the last minute', () => {
+    expect(isRedrawDue(0, 1_000, 0, HOUR)).toBe(false)
+    expect(isRedrawDue(0, 10_000, 0, HOUR)).toBe(true)
+    expect(isRedrawDue(0, 1_000, null, HOUR)).toBe(false)
+  })
+
+  test('redraws every second in the last minute', () => {
+    expect(isRedrawDue(HOUR - 61_000, HOUR - 60_000, 0, HOUR)).toBe(false)
+    expect(isRedrawDue(HOUR - 60_000, HOUR - 59_000, 0, HOUR)).toBe(true)
+    expect(isRedrawDue(HOUR - 31_000, HOUR - 30_000, 0, HOUR)).toBe(true)
+  })
+
+  test('redraws once as the cache goes cold, then slows down again', () => {
+    expect(isRedrawDue(HOUR - 1_000, HOUR, 0, HOUR)).toBe(true)
+    expect(isRedrawDue(HOUR, HOUR + 1_000, 0, HOUR)).toBe(false)
   })
 })

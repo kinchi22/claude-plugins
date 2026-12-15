@@ -14,7 +14,7 @@ declare module 'claude-code' {
   interface PluginState {
     'usage-hud': {
       usage: Usage | null
-      lastResponseAt: number | null
+      lastRequestAt: number | null
       now: number
       autoCompact: AutoCompact | null
     }

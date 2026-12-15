@@ -11,10 +11,11 @@ const EMPTY = '#444444'
 const GRAY = '#8a8a8a'
 
 const TTL_MS = { '5m': 5 * 60_000, '1h': 60 * 60_000 } as const
-const TICK_MS = 10_000
+const TICK_MS = 1_000
+const REDRAW_MS = 10_000
 
 const usage = atom({ plugin: 'usage-hud', key: 'usage' } as const, null)
-const lastResponseAt = atom({ plugin: 'usage-hud', key: 'lastResponseAt' } as const, null)
+const lastRequestAt = atom({ plugin: 'usage-hud', key: 'lastRequestAt' } as const, null)
 const now = atom({ plugin: 'usage-hud', key: 'now' } as const, 0)
 const autoCompact = atom({ plugin: 'usage-hud', key: 'autoCompact' } as const, null)
 
@@ -62,6 +63,15 @@ export const cacheLabel = (lastAt: number | null, at: number, ttlMs: number) => 
   const text = s < 60 ? `cache ${s}s` : `cache ${formatRemaining(left)}`
   const color = left < ttlMs * 0.1 ? RED : left < ttlMs * 0.25 ? YELLOW : ACCENT
   return { text, color }
+}
+
+// Whether a clock tick should redraw the band, last drawn at `drawnAt`: every second
+// while the cache countdown shows seconds (and once more as it goes cold), else every 10.
+export const isRedrawDue = (drawnAt: number, at: number, lastAt: number | null, ttlMs: number) => {
+  if (at - drawnAt >= REDRAW_MS) return true
+  if (lastAt === null) return false
+  const coldAt = lastAt + ttlMs
+  return coldAt - at < 60_000 && drawnAt < coldAt
 }
 
 const windowLabel = (label: string, w: RateWindow | undefined, at: number, levels: Levels) => {
@@ -121,7 +131,9 @@ export const register: Register = (on, options) => {
     await update($, now, () => at)
     $.clock.every(TICK_MS, async () => {
       const tick = await $.clock.now()
-      await update($, now, () => tick)
+      if (isRedrawDue(await read($, now), tick, await read($, lastRequestAt), ttlMs)) {
+        await update($, now, () => tick)
+      }
     })
     await refreshAutoCompact($)
     return result
@@ -151,12 +163,14 @@ export const register: Register = (on, options) => {
     return result
   })
 
-  // Every main-thread model response re-reads (and so refreshes) the prompt cache.
+  // Every main-thread model request re-reads (and so refreshes) the prompt cache, whose
+  // lifetime counts from when the request was sent, not from the end of its response.
   on('turn.step', async function* ($, e, next) {
+    const sentAt = await $.clock.now()
     const result = yield* next(e)
     if (e.agentId === undefined) {
       const at = await $.clock.now()
-      await update($, lastResponseAt, () => at)
+      await update($, lastRequestAt, () => sentAt)
       await update($, now, () => at)
     }
     return result
@@ -167,7 +181,7 @@ export const register: Register = (on, options) => {
     if (e.props.hasSurvey || u === null) return next(e)
 
     const at = await read($, now)
-    const lastAt = await read($, lastResponseAt)
+    const lastAt = await read($, lastRequestAt)
     const compact = await read($, autoCompact)
     const { Box, Text } = $.ui.resolve(e)
 
