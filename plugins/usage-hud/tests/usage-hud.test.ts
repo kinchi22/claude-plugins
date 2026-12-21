@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { bar, cacheLabel, contextLimit, formatRemaining, isRedrawDue, levelColor, toLevels } from '../hooks/register'
+import { bar, cacheLabel, contextLimit, formatRemaining, isRedrawDue, levelColor, limitColor, projectedPercent, toLevels } from '../hooks/register'
 
 const HOUR = 60 * 60_000
 const FIVE_MIN = 5 * 60_000
@@ -66,6 +66,12 @@ describe('toLevels', () => {
     expect(toLevels(90, 40)).toEqual({ warn: 40, alert: 90 })
     expect(toLevels(-10, 150)).toEqual({ warn: 0, alert: 100 })
   })
+
+  test('takes its own defaults and upper bound', () => {
+    const defaults = { warn: 100, alert: 130 }
+    expect(toLevels(undefined, undefined, defaults, 500)).toEqual(defaults)
+    expect(toLevels(120, 900, defaults, 500)).toEqual({ warn: 120, alert: 500 })
+  })
 })
 
 describe('levelColor', () => {
@@ -76,6 +82,58 @@ describe('levelColor', () => {
     const high = levelColor(85, levels)
     expect(new Set([low, mid, high]).size).toBe(3)
     expect(levelColor(30, levels)).toBe(low)
+  })
+})
+
+describe('rate-limit projection', () => {
+  const DAY = 24 * HOUR
+  const projected = { warn: 100, alert: 130 }
+  const fixed = { warn: 50, alert: 75 }
+  const [accent, yellow, red] = [0, 50, 75].map(p => levelColor(p, fixed))
+  // A window seen at time 0 with `elapsed` ms of it gone.
+  const seen = (percentUsed: number, elapsed: number, kind = 'five_hour', length = 5 * HOUR) => ({
+    kind,
+    percentUsed,
+    resetsAt: new Date(length - elapsed).toISOString(),
+  })
+  const color = (w: Parameters<typeof limitColor>[0]) => limitColor(w, 0, projected)
+
+  test('colors by the pace so far', () => {
+    expect(color(seen(70, 4 * HOUR))).toBe(accent)
+    expect(color(seen(70, 3 * HOUR))).toBe(yellow)
+    expect(color(seen(40, HOUR))).toBe(red)
+  })
+
+  test('uses the seven-day length for the weekly window', () => {
+    expect(projectedPercent(seen(30, 3.5 * DAY, 'seven_day', 7 * DAY), 0)).toBe(60)
+  })
+
+  test('counts at least 20% of the window as elapsed', () => {
+    expect(projectedPercent(seen(10, 60_000), 0)).toBe(50)
+    expect(color(seen(10, 60_000))).toBe(accent)
+  })
+
+  test('counts no more than the whole window once the reset has passed', () => {
+    expect(projectedPercent(seen(80, 6 * HOUR), 0)).toBe(80)
+  })
+
+  test('is at least yellow from 80% used', () => {
+    expect(color(seen(79, 5 * HOUR))).toBe(accent)
+    expect(color(seen(80, 5 * HOUR))).toBe(yellow)
+    expect(color(seen(80, 3 * HOUR))).toBe(red)
+  })
+
+  test('is always red from 90% used', () => {
+    expect(color(seen(89, 5 * HOUR))).toBe(yellow)
+    expect(color(seen(90, 5 * HOUR))).toBe(red)
+    expect(limitColor({ kind: 'five_hour', percentUsed: 90 }, 0, { warn: 300, alert: 400 })).toBe(red)
+  })
+
+  test('falls back to actual use without a usable reset time', () => {
+    expect(projectedPercent({ kind: 'five_hour', percentUsed: 60 }, 0)).toBeNull()
+    expect(color({ kind: 'five_hour', percentUsed: 40 })).toBe(accent)
+    expect(color({ kind: 'five_hour', percentUsed: 60 })).toBe(yellow)
+    expect(color({ kind: 'five_hour', percentUsed: 80, resetsAt: 'soon' })).toBe(red)
   })
 })
 

@@ -14,6 +14,18 @@ const TTL_MS = { '5m': 5 * 60_000, '1h': 60 * 60_000 } as const
 const TICK_MS = 1_000
 const REDRAW_MS = 10_000
 
+const WINDOW_MS: Record<string, number> = { five_hour: 5 * 60 * 60_000, seven_day: 7 * 24 * 60 * 60_000 }
+// Share of a window treated as elapsed at the least, so the first few requests after
+// a reset don't project to an alarming figure.
+const MIN_ELAPSED = 0.2
+// Use from which a limit is at least yellow, and always red, whatever the projection
+// or the thresholds say.
+const NEAR_LIMIT: Levels = { warn: 80, alert: 90 }
+// Thresholds on actual use for a window whose reset time is unknown.
+const UNPROJECTED: Levels = { warn: 50, alert: 75 }
+// Highest figure a projection can reach: 100% used at MIN_ELAPSED.
+const MAX_PROJECTED = 500
+
 const usage = atom({ plugin: 'usage-hud', key: 'usage' } as const, null)
 const lastRequestAt = atom({ plugin: 'usage-hud', key: 'lastRequestAt' } as const, null)
 const now = atom({ plugin: 'usage-hud', key: 'now' } as const, 0)
@@ -23,9 +35,9 @@ export type Levels = { warn: number; alert: number }
 
 // Reads a pair of userConfig thresholds; a missing or out-of-range value falls back
 // to the default, and a pair entered the wrong way round is swapped.
-export const toLevels = (warn: unknown, alert: unknown, fallback: Levels = { warn: 50, alert: 75 }): Levels => {
+export const toLevels = (warn: unknown, alert: unknown, fallback: Levels = { warn: 50, alert: 75 }, max = 100): Levels => {
   const pick = (v: unknown, d: number) =>
-    typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : d
+    typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(max, v)) : d
   const a = pick(warn, fallback.warn)
   const b = pick(alert, fallback.alert)
   return { warn: Math.min(a, b), alert: Math.max(a, b) }
@@ -33,6 +45,25 @@ export const toLevels = (warn: unknown, alert: unknown, fallback: Levels = { war
 
 export const levelColor = (pct: number, { warn, alert }: Levels) =>
   pct >= alert ? RED : pct >= warn ? YELLOW : ACCENT
+
+// Where a window's use will stand at its reset if it keeps the pace so far, in percent;
+// null when the reset time or the window's length is unknown.
+export const projectedPercent = (w: RateWindow, at: number) => {
+  const length = WINDOW_MS[w.kind]
+  const resetsAt = w.resetsAt ? Date.parse(w.resetsAt) : NaN
+  if (length === undefined || Number.isNaN(resetsAt)) return null
+  const elapsed = 1 - (resetsAt - at) / length
+  return w.percentUsed / Math.max(MIN_ELAPSED, Math.min(1, elapsed))
+}
+
+// Colors a rate limit by its projected use, or by its current use when there is no projection.
+export const limitColor = (w: RateWindow, at: number, projected: Levels) => {
+  const pct = Math.round(w.percentUsed)
+  if (pct >= NEAR_LIMIT.alert) return RED
+  const projection = projectedPercent(w, at)
+  const color = projection === null ? levelColor(pct, UNPROJECTED) : levelColor(projection, projected)
+  return color === ACCENT && pct >= NEAR_LIMIT.warn ? YELLOW : color
+}
 
 export const formatRemaining = (ms: number) => {
   const s = Math.floor(ms / 1000)
@@ -74,11 +105,11 @@ export const isRedrawDue = (drawnAt: number, at: number, lastAt: number | null, 
   return coldAt - at < 60_000 && drawnAt < coldAt
 }
 
-const windowLabel = (label: string, w: RateWindow | undefined, at: number, levels: Levels) => {
+const windowLabel = (label: string, w: RateWindow | undefined, at: number, projected: Levels) => {
   if (!w) return null
   const pct = Math.round(w.percentUsed)
   const resets = w.resetsAt ? ` (${formatRemaining(Date.parse(w.resetsAt) - at)})` : ''
-  return { text: `${label} ${pct}%${resets}`, color: levelColor(pct, levels) }
+  return { text: `${label} ${pct}%${resets}`, color: limitColor(w, at, projected) }
 }
 
 // What the context bar measures against: the compaction window while auto-compact
@@ -115,7 +146,12 @@ async function refreshAutoCompact($: EngineInterface) {
 export const register: Register = (on, options) => {
   const ttlMs = TTL_MS[options.cacheTtl === '5m' ? '5m' : '1h']
   const contextLevels = toLevels(options.contextWarnAt, options.contextAlertAt)
-  const limitLevels = toLevels(options.limitWarnAt, options.limitAlertAt)
+  const projectedLevels = toLevels(
+    options.projectedWarnAt,
+    options.projectedAlertAt,
+    { warn: 100, alert: 130 },
+    MAX_PROJECTED,
+  )
 
   const toUsage = ({ context, rateLimits, cost }: Usage): Usage => ({
     context: { tokens: context.tokens, window: context.window, percent: context.percent },
@@ -187,7 +223,8 @@ export const register: Register = (on, options) => {
 
     const { window, isCompact } = contextLimit(u.context.window, compact)
     const hasFill = u.context.tokens !== undefined
-    const pct = Math.min(100, Math.round(((u.context.tokens ?? 20_000) * 100) / window))
+    const tokens = u.context.tokens ?? 20_000
+    const pct = Math.min(100, Math.round((tokens * 100) / window))
     const ctxColor = levelColor(pct, contextLevels)
 
     const sep = <Text color={GRAY}> | </Text>
@@ -196,13 +233,14 @@ export const register: Register = (on, options) => {
       const usd = u.cost.usd < 1 ? u.cost.usd.toFixed(3) : u.cost.usd.toFixed(2)
       parts.push({ text: `💸 $${usd}`, color: GRAY })
     }
-    const five = windowLabel('5h', u.rateLimits.find(w => w.kind === 'five_hour'), at, limitLevels)
-    const week = windowLabel('wk', u.rateLimits.find(w => w.kind === 'seven_day'), at, limitLevels)
+    const five = windowLabel('5h', u.rateLimits.find(w => w.kind === 'five_hour'), at, projectedLevels)
+    const week = windowLabel('wk', u.rateLimits.find(w => w.kind === 'seven_day'), at, projectedLevels)
     if (five) parts.push(five)
     if (week) parts.push(week)
     parts.push(cacheLabel(lastAt, at, ttlMs))
 
-    const label = ` ${hasFill ? '' : '~'}${pct}% of ${Math.round(window / 1000)}k tokens`
+    const k = (n: number) => `${Math.round(n / 1000)}k`
+    const label = ` ${hasFill ? '' : '~'}${k(tokens)}/${k(window)} (${pct}%)`
     const badge = isCompact ? ' · autocompact' : ''
     const fixed = label.length + badge.length + 1
     const width = Math.max(5, Math.min(25, Math.floor((e.props.bodyColumns - fixed) / 2)))

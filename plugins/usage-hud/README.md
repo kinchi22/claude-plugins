@@ -5,7 +5,7 @@ shows — plus the one thing a status line can't keep current: **how long the pr
 cache stays warm**.
 
 ```
-━━━━━━━━━━━━━━━━━━━━━━━━━  23% of 1000k tokens
+━━━━━━━━━━━━━━━━━━━━━━━━━  230k/1000k (23%)
 💸 $1.50 | 5h 12% (2h3m) | wk 41% (3d4h) | cache 42m
 ```
 
@@ -17,18 +17,30 @@ configured (`CLAUDE_CODE_AUTO_COMPACT_WINDOW` or the setting; the model's window
 neither is set) and ends with `· autocompact`:
 
 ```
-━━━━━━━━━━━━━━━━━━━━━━━━━  58% of 400k tokens · autocompact
+━━━━━━━━━━━━━━━━━━━━━━━━━  232k/400k (58%) · autocompact
 ```
 
 Toggling auto-compact in `/config` or switching models updates the band at once.
 
 | Segment | Source | Colors |
 |---------|--------|--------|
-| Context bar and `N% of Wk tokens` | live context window, or the compaction window while auto-compact is on (`~` before the first response) | accent, yellow from 50%, red from 75% (configurable) |
+| Context bar and `Uk/Wk (N%)` | live context window, or the compaction window while auto-compact is on (`~` before the first response) | accent, yellow from 50%, red from 75% (configurable) |
 | `💸 $x.xx` | session cost, as `/cost` totals it | gray |
-| `5h N% (resets in)` | five-hour rate-limit window (subscription sessions only) | accent, yellow from 50%, red from 75% (configurable) |
-| `wk N% (resets in)` | seven-day rate-limit window (subscription sessions only) | accent, yellow from 50%, red from 75% (configurable) |
+| `5h N% (resets in)` | five-hour rate-limit window (subscription sessions only) | by projected use at the reset: accent, yellow from 100%, red from 130% (configurable) |
+| `wk N% (resets in)` | seven-day rate-limit window (subscription sessions only) | by projected use at the reset: accent, yellow from 100%, red from 130% (configurable) |
 | `cache 42m` | time since the last main-thread model request was sent, against the cache TTL | accent, yellow under 25% left, red under 10%; seconds in the last minute, `cache cold` once lapsed |
+
+### Rate-limit colors
+
+The `5h`/`wk` colors follow the pace, not the raw figure: use so far divided by the share
+of the window that has passed gives the use to expect at the reset. 70% used after 4 of
+5 hours projects to 88% (accent); 40% after 1 hour projects to 200% (red).
+
+- At least 20% of the window counts as passed, so the first requests after a reset don't
+  set off an alarm.
+- From 80% actual use the figure is at least yellow, and from 90% always red.
+- When the reset time is unknown, the color goes by actual use: yellow from 50%, red
+  from 75%.
 
 ## Installation
 
@@ -62,8 +74,8 @@ main conversation's cache warm.
 | Prompt cache TTL (`cacheTtl`) | `5m`, `1h` | `1h` |
 | Context: yellow from (`contextWarnAt`) | 0–100 (%) | `50` |
 | Context: red from (`contextAlertAt`) | 0–100 (%) | `75` |
-| Rate limits: yellow from (`limitWarnAt`) | 0–100 (%) | `50` |
-| Rate limits: red from (`limitAlertAt`) | 0–100 (%) | `75` |
+| Rate limits: yellow from projected (`projectedWarnAt`) | 0–500 (%) | `100` |
+| Rate limits: red from projected (`projectedAlertAt`) | 0–500 (%) | `130` |
 
 The engine does not tell plugins which TTL a session's requests use, so set it to match
 yours. The four thresholds set where the context bar and the `5h`/`wk` figures turn
