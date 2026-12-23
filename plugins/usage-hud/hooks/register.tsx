@@ -200,15 +200,28 @@ export const register: Register = (on, options) => {
   })
 
   // Every main-thread model request re-reads (and so refreshes) the prompt cache, whose
-  // lifetime counts from when the request was sent, not from the end of its response.
+  // lifetime counts from when the request was sent. It is stamped as soon as the model
+  // starts answering, not when the response ends. `engine` chunks don't count as an
+  // answer: retries of a request that never got through stream as those too.
   on('turn.step', async function* ($, e, next) {
+    if (e.agentId !== undefined) return yield* next(e)
     const sentAt = await $.clock.now()
-    const result = yield* next(e)
-    if (e.agentId === undefined) {
+    const stamp = async () => {
       const at = await $.clock.now()
       await update($, lastRequestAt, () => sentAt)
       await update($, now, () => at)
     }
+    let isStamped = false
+    const stream = next(e)
+    for await (const chunk of stream) {
+      if (!isStamped && chunk.kind !== 'engine') {
+        isStamped = true
+        await stamp()
+      }
+      yield chunk
+    }
+    const result = await stream.result
+    if (!isStamped && result.stopReason !== null) await stamp()
     return result
   })
 

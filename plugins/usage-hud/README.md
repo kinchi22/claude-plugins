@@ -60,7 +60,8 @@ On Claude Code older than 2.1.275, add the marketplace first:
 A `statusLine` command is re-run only when the session emits an event, so a countdown
 in it freezes while you are away from the keyboard — exactly when you need to know
 whether the cache is about to go cold. This plugin is a function-hooks mod: it reads the
-same figures from `session.measure`, stamps each main-thread `turn.step`, and redraws
+same figures from `session.measure`, stamps each main-thread `turn.step` as soon as the
+model starts answering (a request that fails leaves the countdown alone), and redraws
 every 10 seconds (every second in the cache's last minute), so the band keeps counting
 down while the session sits idle.
 

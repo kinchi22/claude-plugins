@@ -63,3 +63,42 @@ test('counts the cache down from when the request was sent', { options: { cacheT
   const ui = await $.ui.mount({ plugin: 'usage-hud', surface: 'terminal', component: 'AbovePrompt', props: PROPS })
   expect(await ui.find({ text: 'cache 3m' })).toBeDefined()
 })
+
+test('refreshes the cache as the answer starts, before it ends', { options: { cacheTtl: '5m' } }, async ($, on) => {
+  const clock = mock.clock(on)
+  let finish = () => {}
+  const finished = new Promise<void>(resolve => (finish = resolve))
+  on('session.measure', (_, e) => ({ changed: e.changed }))
+  on('turn.step', async function* (_, e) {
+    await clock.sleep(60_000)
+    yield { kind: 'text', index: 0, text: 'ok' }
+    await finished
+    return { turnId: e.turnId, index: e.index, answer: 'ok', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+  await $.session.measure({ context: { tokens: 1_000, window: 1_000_000 }, rateLimits: [], changed: ['context'] })
+  const ui = await $.ui.mount({ plugin: 'usage-hud', surface: 'terminal', component: 'AbovePrompt', props: PROPS })
+
+  const step = (async () => {
+    for await (const _ of $.turn.step({ turnId: 't', index: 0, model: 'm', messageCount: 1 })) void _
+  })()
+  await clock.settle()
+  expect(await ui.find({ text: 'cache –' })).toBeDefined()
+  await clock.advance(60_000)
+  await clock.settle()
+  expect(await ui.find({ text: 'cache 4m' })).toBeDefined()
+  finish()
+  await step
+})
+
+test('leaves the cache alone when the request fails', async ($, on) => {
+  mock.clock(on)
+  on('session.measure', (_, e) => ({ changed: e.changed }))
+  on('turn.step', async function* (_, e) {
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: null, usage: null }
+  })
+  await $.session.measure({ context: { tokens: 1_000, window: 1_000_000 }, rateLimits: [], changed: ['context'] })
+  for await (const _ of $.turn.step({ turnId: 't', index: 0, model: 'm', messageCount: 1 })) void _
+
+  const ui = await $.ui.mount({ plugin: 'usage-hud', surface: 'terminal', component: 'AbovePrompt', props: PROPS })
+  expect(await ui.find({ text: 'cache –' })).toBeDefined()
+})
